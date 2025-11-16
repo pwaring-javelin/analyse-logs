@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Error Log Categorization Tool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        /* Custom scrollbar for better look */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f0f4f8; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+        /* Ensure table header sticks */
+        .sticky-header-container thead tr:nth-child(1) th {
+            top: 0;
+        }
+        .sticky-header-container thead tr:nth-child(2) th {
+            top: 50px; /* Adjust based on the height of the first header row */
+            background-color: #f3f4f6;
+        }
+    </style>
+    <!-- Firebase Imports (Must remain in type="module") -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        window.db = null;
+        window.auth = null;
+        window.userId = null;
+        window.isAuthReady = false;
+        
+        // Disable logging in production-like environments for clean console
+        if (window.location.hostname !== "localhost") {
+            setLogLevel('silent');
+        }
+
+        if (firebaseConfig) {
+            try {
+                const app = initializeApp(firebaseConfig);
+                window.db = getFirestore(app);
+                window.auth = getAuth(app);
+
+                onAuthStateChanged(window.auth, async (user) => {
+                    if (!user) {
+                        // Sign in anonymously if no user is present
+                        if (initialAuthToken) {
+                            await signInWithCustomToken(window.auth, initialAuthToken);
+                        } else {
+                            await signInAnonymously(window.auth);
+                        }
+                    }
+                    window.userId = window.auth.currentUser?.uid || crypto.randomUUID();
+                    window.isAuthReady = true;
+                    console.log("Firebase Auth Ready. User ID:", window.userId);
+                    document.getElementById('user-id-display').innerText = window.userId;
+                });
+            } catch (error) {
+                console.error("Firebase initialization failed:", error);
+                document.getElementById('status-message').innerText = 'Error initializing Firebase.';
+            }
+        } else {
+            console.warn("Firebase configuration not found. Proceeding without backend integration.");
+            window.isAuthReady = true;
+            window.userId = 'local-user';
+            document.getElementById('user-id-display').innerText = 'Local Mode';
+        }
+    </script>
+</head>
+<body class="bg-gray-50 min-h-screen p-4 sm:p-8">
+
+    <div class="max-w-7xlxl mx-auto bg-white shadow-xl rounded-2xl p-6 sm:p-10">
+        <h1 class="text-3xl font-bold text-gray-800 mb-2 flex items-center">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8 text-blue-500 mr-3" viewBox="0 0 20 20" fill="currentColor">
+                <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm-7-9a1 1 0 000 2h14a1 1 0 100-2H3z" clip-rule="evenodd" />
+                <path fill-rule="evenodd" d="M10 5a1 1 0 00-1 1v8a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
+            </svg>
+            Log Error Categorization Dashboard
+        </h1>
+        <p class="text-sm text-gray-500 mb-6">User ID: <span id="user-id-display" class="font-mono text-xs bg-gray-100 px-2 py-0.5 rounded">...</span> | Status: <span id="status-message" class="text-green-600 font-medium">Ready</span></p>
+
+        <!-- CSV Input Section (File Uploader) -->
+        <div class="mb-8 p-6 bg-blue-50 rounded-xl border border-blue-200">
+            <label for="csvFile" class="block text-lg font-medium text-gray-700 mb-3">
+                1. Upload CSV Log File (.csv only)
+            </label>
+            <input type="file" id="csvFile" accept=".csv" class="w-full p-3 border border-gray-300 rounded-lg bg-white file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-100 file:text-blue-700 hover:file:bg-blue-200 transition duration-150">
+            
+            <button onclick="handleAnalyze()" id="analyzeButton" class="mt-4 w-full sm:w-auto px-6 py-2 bg-blue-600 text-white font-semibold rounded-xl shadow-md hover:bg-blue-700 transition duration-150 transform hover:scale-[1.02]">
+                Analyze Errors & Generate Dashboard
+            </button>
+        </div>
+
+        <!-- Dashboard Summary -->
+        <h2 class="text-2xl font-semibold text-gray-700 mb-5 border-b pb-2">2. Error Category Summary</h2>
+        
+        <!-- GRAND TOTALS ROW (Only Unique Error Types) -->
+        <div class="mb-6 flex justify-center p-4 bg-gray-100 rounded-xl shadow-inner border border-gray-200">
+            <div class="text-center">
+                <p class="text-xs font-medium text-gray-500 uppercase">Total Unique Error Types (Rows Analyzed)</p>
+                <p id="countTotalUniqueTypes" class="text-2xl font-bold text-gray-900 mt-1">0</p>
+            </div>
+        </div>
+        <!-- END GRAND TOTALS ROW -->
+
+        <div id="dashboard" class="grid grid-cols-2 lg:grid-cols-5 gap-6 mb-8">
+            <!-- Card 1: Fusion Code Error (NEW) -->
+            <div class="bg-indigo-50 p-5 rounded-xl border-l-4 border-indigo-500 shadow-md">
+                <p class="text-sm font-medium text-indigo-700">Fusion code error</p>
+                <p id="countCodeError" class="text-3xl font-bold text-indigo-900 mt-1">0</p>
+                <p class="text-xs text-indigo-600 mt-1">Unique errors: Value too large for column</p>
+            </div>
+            <!-- Card 2: Missing Config -->
+            <div class="bg-yellow-50 p-5 rounded-xl border-l-4 border-yellow-500 shadow-md">
+                <p class="text-sm font-medium text-yellow-700">Missing Config, bulk uploads to fix</p>
+                <p id="countConfig" class="text-3xl font-bold text-yellow-900 mt-1">0</p>
+                <p class="text-xs text-yellow-600 mt-1">Unique error types requiring config updates</p>
+            </div>
+            <!-- Card 3: Mapping Issue -->
+            <div class="bg-red-50 p-5 rounded-xl border-l-4 border-red-500 shadow-md">
+                <p class="text-sm font-medium text-red-700">Mapping issue - CSV file updates to fix</p>
+                <p id="countMapping" class="text-3xl font-bold text-red-900 mt-1">0</p>
+                <p class="text-xs text-red-600 mt-1">Unique error types requiring CSV source updates</p>
+            </div>
+            <!-- Card 4: User Data Issue -->
+            <div class="bg-purple-50 p-5 rounded-xl border-l-4 border-purple-500 shadow-md">
+                <p class="text-sm font-medium text-purple-700">User data issue in Envest DB</p>
+                <p id="countUserData" class="text-3xl font-bold text-purple-900 mt-1">0</p>
+                <p class="text-xs text-purple-600 mt-1">Unique errors related to the source Envest database</p>
+            </div>
+            <!-- Card 5: Uncategorized -->
+            <div class="bg-gray-50 p-5 rounded-xl border-l-4 border-gray-500 shadow-md">
+                <p class="text-sm font-medium text-gray-700">Other / Uncategorized</p>
+                <p id="countOther" class="text-3xl font-bold text-gray-900 mt-1">0</p>
+                <p class="text-xs text-gray-600 mt-1">Unique error types that don't match patterns</p>
+            </div>
+        </div>
+
+        <!-- Detailed Results -->
+        <h2 class="text-2xl font-semibold text-gray-700 mb-5 border-b pb-2">3. Detailed Categorized Results</h2>
+        <div class="flex flex-col sm:flex-row justify-end gap-3 mb-4">
+            <!-- New Slack Message Button -->
+             <button onclick="generateSlackMessage()" id="slackButton" disabled class="w-full sm:w-auto px-5 py-2 bg-indigo-500 text-white font-semibold rounded-xl shadow-md hover:bg-indigo-600 transition duration-150 disabled:bg-gray-300 disabled:cursor-not-allowed">
+                Summarise as Slack message
+            </button>
+            <!-- Export Button is placed here -->
+            <button onclick="exportCSV()" id="exportButton" disabled class="w-full sm:w-auto px-5 py-2 bg-green-500 text-white font-semibold rounded-xl shadow-md hover:bg-green-600 transition duration-150 disabled:bg-gray-300 disabled:cursor-not-allowed">
+                Export Categorized CSV
+            </button>
+        </div>
+
+        <div class="overflow-x-auto rounded-lg shadow-lg border border-gray-100 sticky-header-container" style="max-height: 70vh;">
+            <table class="min-w-full divide-y divide-gray-200">
+                <thead class="bg-gray-100 sticky top-0">
+                    <!-- Header Row 1: Column Names -->
+                    <tr>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-1/4 sticky top-0 bg-gray-100 z-10">Error Message (jav_result)</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-1/6 sticky top-0 bg-gray-100 z-10">Count</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-1/6 sticky top-0 bg-gray-100 z-10">Category</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-1/2 sticky top-0 bg-gray-100 z-10">Contains 'Z.' | No User (Columns C and D)</th>
+                    </tr>
+                    <!-- Header Row 2: Filters -->
+                    <tr>
+                        <th class="px-4 py-1 text-left border-t border-gray-200 sticky top-[50px] bg-gray-100 z-10">
+                            <input type="text" id="filter-jav-result" onkeyup="filterTable()" placeholder="Filter message..." class="w-full p-1 text-sm border border-gray-200 rounded-lg shadow-inner focus:ring-blue-500 focus:border-blue-500 transition duration-150">
+                        </th>
+                        <th class="px-4 py-1 text-left border-t border-gray-200 sticky top-[50px] bg-gray-100 z-10">
+                            <!-- No filter for count column -->
+                        </th>
+                        <th class="px-4 py-1 text-left border-t border-gray-200 sticky top-[50px] bg-gray-100 z-10">
+                            <input type="text" id="filter-category" onkeyup="filterTable()" placeholder="Filter category..." class="w-full p-1 text-sm border border-gray-200 rounded-lg shadow-inner focus:ring-blue-500 focus:border-blue-500 transition duration-150">
+                        </th>
+                        <th class="px-4 py-1 text-left border-t border-gray-200 sticky top-[50px] bg-gray-100 z-10">
+                            <input type="text" id="filter-original-data" onkeyup="filterTable()" placeholder="Filter C/D columns..." class="w-full p-1 text-sm border border-gray-200 rounded-lg shadow-inner focus:ring-blue-500 focus:border-blue-500 transition duration-150">
+                        </th>
+                    </tr>
+                </thead>
+                <tbody id="resultsTableBody" class="bg-white divide-y divide-gray-100">
+                    <tr><td colspan="4" class="py-10 text-center text-gray-400">Upload and analyze a CSV file to see results.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    
+    <!-- Slack Message Modal Structure -->
+    <div id="slackMessageModal" class="fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-50 transition-opacity duration-300 opacity-0 pointer-events-none">
+        <div class="bg-white p-6 rounded-xl shadow-2xl max-w-lg w-full transform scale-95 transition-transform duration-300">
+            <h3 class="text-xl font-bold text-gray-800 mb-4 flex justify-between items-center">
+                Slack Summary Message
+                <button onclick="closeSlackModal()" class="text-gray-400 hover:text-gray-600 text-2xl font-light leading-none">&times;</button>
+            </h3>
+            <div class="bg-gray-100 p-4 rounded-lg mb-4">
+                <pre id="slackMessageContent" class="text-sm whitespace-pre-wrap font-mono text-gray-800"></pre>
+            </div>
+            <button onclick="copySlackMessage()" class="w-full px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition">
+                Copy to Clipboard
+            </button>
+        </div>
+    </div>
+    <!-- End Slack Message Modal Structure -->
+
+    <!-- Core JavaScript (Moved outside module block to fix ReferenceError) -->
+    <script>
+        // --- CATEGORY CONSTANTS ---
+        const CAT_FUSION_CODE_ERROR = 'Fusion code error';
+        const CAT_MISSING_CONFIG = 'Missing Config, bulk uploads to fix';
+        const CAT_MAPPING_ISSUE = 'Mapping issue - CSV file updates to fix';
+        const CAT_USER_DATA_ISSUE = 'User data issue in Envest DB';
+        const CAT_OTHER = 'Other/Uncategorized';
+        // --------------------------
+
+        let categorizedData = [];
+        let originalCSVHeaders = [];
+        let latestCounts = null; // Store latest counts for Slack summary
+
+        
+        /**
+         * Applies the categorization logic based on key phrases in the error message.
+         * Rules are prioritized for detection.
+         * @param {string} errorMessage - The content of the jav_result column.
+         * @returns {string} The assigned category.
+         */
+        function categorizeError(errorMessage) {
+            // NOTE: We check the original message case for specific start/end rules
+            const lowerCaseMessage = errorMessage.toLowerCase();
+
+            // Rule 1: Fusion code error (Highest Priority)
+            if (lowerCaseMessage.includes('value too large for column')) {
+                return CAT_FUSION_CODE_ERROR;
+            }
+            
+            // Rule 2: Missing Config - Null Key Error
+            // The client record had a null value in one of "CPG Name", "Branch", "Sales Team", "Service Team", "AR 1". so when concatenating these values we got null as the key.
+            if (errorMessage === "No key.") {
+                return CAT_MISSING_CONFIG;
+            }
+
+            // Rule 3: Specific Bank Account Mapping Issue (Exact Match, now set to Missing Config)
+            // Caused by missing value in "JAVLN Bank Name"
+            if (errorMessage.includes("Insert client bank account: null")) {
+                return CAT_MISSING_CONFIG;
+            }
+
+            // Rule 4: Service Team Config Issue
+            if (errorMessage.includes('A service team named') && errorMessage.includes('not found for branch')) {
+                return CAT_MISSING_CONFIG;
+            }
+            
+            // Rule 5: Missing Agency Config
+            if (errorMessage.includes('Agency') && errorMessage.endsWith('not found.')) {
+                return CAT_MISSING_CONFIG;
+            }
+
+            // Rule 6: Missing Config (General, "not linked" check)
+            if (lowerCaseMessage.includes('not linked')) {
+                return CAT_MISSING_CONFIG;
+            }
+
+            // --- CONFIG ISSUE RULES (Reverted to use CAT_MISSING_CONFIG as requested) ---
+            
+            // Rule 7: Specific User non-existence issue 
+            // NOTE: Reverted to CAT_MISSING_CONFIG as requested, treating this as a config/mapping failure.
+            if (errorMessage.includes('A user named') && errorMessage.endsWith('does not exist.')) {
+                return CAT_MISSING_CONFIG; 
+            }
+
+            // Rule 8: General User data issue (related to account manager/branch data)
+            // NOTE: Reverted to CAT_MISSING_CONFIG as requested, treating this as a config/mapping failure.
+            if (lowerCaseMessage.includes('exists but not acount mgr for branch')) {
+                return CAT_MISSING_CONFIG; 
+            }
+            // --------------------------------------------------------------------------
+
+            // Rule 9: Mapping Issue (General, "no mapping for" check)
+            if (lowerCaseMessage.startsWith('no mapping for')) {
+                return CAT_MAPPING_ISSUE;
+            }
+
+            // Default: Other/Uncategorized
+            return CAT_OTHER;
+        }
+
+        /**
+         * Initiates file reading when the analyze button is clicked.
+         */
+        function handleAnalyze() {
+            const fileInput = document.getElementById('csvFile');
+            const analyzeButton = document.getElementById('analyzeButton');
+            const file = fileInput.files[0];
+
+            if (!file) {
+                alertModal("Please select a CSV file to upload first.");
+                return;
+            }
+
+            if (file.type !== "text/csv" && !file.name.endsWith('.csv')) {
+                 alertModal("Invalid file type. Please upload a CSV (.csv) file.");
+                return;
+            }
+
+            analyzeButton.disabled = true;
+            analyzeButton.innerText = 'Analyzing...';
+            document.getElementById('status-message').innerText = 'Analyzing file content...';
+
+
+            const reader = new FileReader();
+
+            reader.onload = function(e) {
+                const csvText = e.target.result;
+                processCsvData(csvText);
+                analyzeButton.disabled = false;
+                analyzeButton.innerText = 'Analyze Errors & Generate Dashboard';
+                // Clear and re-apply filters when new data is loaded
+                document.getElementById('filter-jav-result').value = '';
+                document.getElementById('filter-category').value = '';
+                document.getElementById('filter-original-data').value = '';
+                filterTable();
+            };
+            
+            reader.onerror = function() {
+                analyzeButton.disabled = false;
+                analyzeButton.innerText = 'Analyze Errors & Generate Dashboard';
+                document.getElementById('status-message').innerText = 'Error';
+                alertModal("Error reading file. Please ensure the file is valid and try again.");
+            };
+
+            reader.readAsText(file);
+        }
+
+        /**
+         * Parses CSV text, applies categorization, and updates the dashboard.
+         * @param {string} csvText - The raw content of the CSV file.
+         */
+        function processCsvData(csvText) {
+            // Simple CSV parsing: split by line, then by comma.
+            const lines = csvText.trim().split('\n');
+            if (lines.length < 2) {
+                alertModal("The CSV data appears empty or incomplete.");
+                return;
+            }
+
+            // The header row is the first line
+            const headerLine = lines[0];
+            originalCSVHeaders = parseCSVLine(headerLine);
+            
+            // Find the index of the 'jav_result' (A) and 'count' (B) columns
+            const javResultIndex = originalCSVHeaders.findIndex(h => h.toLowerCase() === 'jav_result');
+            const countIndex = originalCSVHeaders.findIndex(h => h.toLowerCase() === 'count');
+
+            if (javResultIndex === -1 || countIndex === -1) {
+                alertModal("CSV format error: Could not find 'jav_result' or 'count' column in the header.");
+                return;
+            }
+
+            categorizedData = [];
+            const counts = {
+                [CAT_FUSION_CODE_ERROR]: 0, 
+                [CAT_MISSING_CONFIG]: 0,
+                [CAT_MAPPING_ISSUE]: 0,
+                [CAT_USER_DATA_ISSUE]: 0, 
+                [CAT_OTHER]: 0, 
+                totalOccurrences: 0, 
+                totalUniqueTypes: 0  
+            };
+
+            for (let i = 1; i < lines.length; i++) {
+                const row = parseCSVLine(lines[i]);
+                if (row.length === 0 || row.every(val => val.trim() === '')) continue; // Skip empty rows
+
+                const errorMessage = row[javResultIndex] || '';
+                // Safely parse the count, defaulting to 0 if invalid
+                const errorCount = parseInt(row[countIndex] || '0', 10);
+                
+                const category = categorizeError(errorMessage);
+
+                categorizedData.push({
+                    errorMessage: errorMessage,
+                    count: errorCount,
+                    category: category,
+                    originalRow: lines[i] // Store the entire raw line for accurate export rebuild
+                });
+
+                // Update summary counts: (Increment by 1 for unique error type count)
+                counts[category] += 1; 
+                
+                counts.totalOccurrences += errorCount; 
+                counts.totalUniqueTypes += 1;
+            }
+            
+            latestCounts = counts; // Save counts globally
+
+            renderDashboard(counts);
+            renderTable(categorizedData);
+            document.getElementById('exportButton').disabled = categorizedData.length === 0;
+            document.getElementById('slackButton').disabled = categorizedData.length === 0; // Enable Slack button
+            document.getElementById('status-message').innerText = 'Analysis Complete';
+        }
+
+        /**
+         * Updates the dashboard summary cards.
+         * @param {object} counts - Object containing category totals.
+         */
+        function renderDashboard(counts) {
+            // These counts now reflect the number of unique rows/types
+            document.getElementById('countCodeError').innerText = counts[CAT_FUSION_CODE_ERROR].toLocaleString();
+            document.getElementById('countConfig').innerText = counts[CAT_MISSING_CONFIG].toLocaleString();
+            document.getElementById('countMapping').innerText = counts[CAT_MAPPING_ISSUE].toLocaleString();
+            document.getElementById('countUserData').innerText = counts[CAT_USER_DATA_ISSUE].toLocaleString(); 
+            document.getElementById('countOther').innerText = counts[CAT_OTHER].toLocaleString();
+            
+            // Only update Total Unique Error Types 
+            document.getElementById('countTotalUniqueTypes').innerText = counts.totalUniqueTypes.toLocaleString();
+        }
+
+        /**
+         * Generates the structured Slack message and displays it in a modal.
+         */
+        function generateSlackMessage() {
+            if (!latestCounts) {
+                alertModal("Please analyze data first.");
+                return;
+            }
+            
+            const totalErrors = latestCounts.totalUniqueTypes.toLocaleString();
+            const mappingIssues = latestCounts[CAT_MAPPING_ISSUE].toLocaleString();
+            const missingConfig = latestCounts[CAT_MISSING_CONFIG].toLocaleString();
+            const fusionCodeError = latestCounts[CAT_FUSION_CODE_ERROR].toLocaleString();
+            const userDataIssue = latestCounts[CAT_USER_DATA_ISSUE].toLocaleString();
+            const uncategorized = latestCounts[CAT_OTHER].toLocaleString();
+            
+            // Format the message exactly as requested
+            const message = `
+Hi, these are the updated analysis :
+* Total : There were a total of ${totalErrors} unique error types
+* Mapping issues in CSV file (${mappingIssues}) . Envest to fix by updating CSV file.
+* Missing config (${missingConfig}) . Envest to fix by updating Config via bulk import CSV files
+* Fusion code issues (${fusionCodeError}) . PVC to fix in Fusion.
+* Source Envest database issues (${userDataIssue}) . Envest to fix in source Envest migration DB.
+* Other (uncategorised) : (${uncategorized}) . These issues are still under investigation as to the cause.
+            `.trim();
+
+            document.getElementById('slackMessageContent').innerText = message;
+            openSlackModal();
+        }
+
+        /**
+         * Helper to copy the Slack message to the clipboard.
+         */
+        function copySlackMessage() {
+            const messageTextarea = document.getElementById('slackMessageContent');
+            
+            // Use execCommand('copy') as navigator.clipboard might fail in some environments (like iframes)
+            try {
+                const range = document.createRange();
+                range.selectNode(messageTextarea);
+                window.getSelection().removeAllRanges();
+                window.getSelection().addRange(range);
+                document.execCommand('copy');
+                window.getSelection().removeAllRanges();
+                alertModal("Slack message copied to clipboard!");
+            } catch (err) {
+                alertModal("Failed to copy text. Please select and copy manually.");
+                console.error('Copy failed:', err);
+            }
+            closeSlackModal();
+        }
+
+        /**
+         * Populates the detailed results table.
+         * @param {Array<object>} data - Array of categorized error objects.
+         */
+        function renderTable(data) {
+            const tbody = document.getElementById('resultsTableBody');
+            tbody.innerHTML = '';
+
+            if (data.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="4" class="py-10 text-center text-gray-400">No data to display.</td></tr>';
+                return;
+            }
+
+            // Sort data by count descending
+            data.sort((a, b) => b.count - a.count);
+
+            data.forEach(item => {
+                let categoryColor = 'text-gray-900 bg-gray-100';
+                let categoryBg = 'bg-gray-100';
+
+                if (item.category === CAT_FUSION_CODE_ERROR) {
+                    categoryColor = 'text-indigo-900';
+                    categoryBg = 'bg-indigo-100';
+                } else if (item.category === CAT_MISSING_CONFIG) {
+                    categoryColor = 'text-yellow-900';
+                    categoryBg = 'bg-yellow-100';
+                } else if (item.category === CAT_MAPPING_ISSUE) {
+                    categoryColor = 'text-red-900';
+                    categoryBg = 'bg-red-100';
+                } else if (item.category === CAT_USER_DATA_ISSUE) {
+                    categoryColor = 'text-purple-900';
+                    categoryBg = 'bg-purple-100';
+                }
+
+                // --- START Error Message Display Cleanup (Removes duplicated text) ---
+                let displayErrorMessage = item.errorMessage;
+                const firstColonIndex = displayErrorMessage.indexOf(':');
+                if (firstColonIndex !== -1) {
+                    const identifier = displayErrorMessage.substring(0, firstColonIndex).trim();
+                    const repetitionIndex = displayErrorMessage.indexOf(identifier, firstColonIndex + 1);
+
+                    // If repetition is found far enough into the string, we cut it
+                    if (repetitionIndex !== -1 && repetitionIndex > firstColonIndex + 5) { 
+                        displayErrorMessage = displayErrorMessage.substring(0, repetitionIndex).trim();
+                    }
+                }
+                // --- END Error Message Display Cleanup ---
+
+
+                // Get only Columns C and D (indices 2 and 3) for display in the table's last column
+                // This ensures we don't display the Error Message or Count again.
+                const originalFields = parseCSVLine(item.originalRow);
+                // Check if C and D exist before accessing
+                const colC = originalFields[2] !== undefined ? originalFields[2] : '';
+                const colD = originalFields[3] !== undefined ? originalFields[3] : '';
+                const originalFieldsForDisplay = `${colC} | ${colD}`;
+
+                // Store filterable data in specific data attributes
+                const messageText = displayErrorMessage.toLowerCase(); 
+                const categoryText = item.category.toLowerCase();
+                const originalDataText = originalFieldsForDisplay.toLowerCase();
+
+                const rowHtml = `
+                    <tr class="hover:bg-gray-50" 
+                        data-msg="${messageText}" 
+                        data-cat="${categoryText}" 
+                        data-data="${originalDataText}">
+                        <td class="px-6 py-3 whitespace-normal text-sm text-gray-800 max-w-xs overflow-hidden text-ellipsis">${displayErrorMessage}</td>
+                        <td class="px-6 py-3 whitespace-nowrap text-sm font-semibold text-gray-900">${item.count.toLocaleString()}</td>
+                        <td class="px-6 py-3 whitespace-nowrap text-sm">
+                            <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${categoryColor} ${categoryBg}">
+                                ${item.category}
+                            </span>
+                        </td>
+                        <td class="px-6 py-3 whitespace-normal text-xs text-gray-500 font-mono">${originalFieldsForDisplay}</td>
+                    </tr>
+                `;
+                tbody.insertAdjacentHTML('beforeend', rowHtml);
+            });
+        }
+
+        /**
+         * Filters the detailed results table based on the text in the individual filter inputs.
+         */
+        function filterTable() {
+            // Get filter values
+            const filterMsg = document.getElementById('filter-jav-result').value.toLowerCase();
+            const filterCat = document.getElementById('filter-category').value.toLowerCase();
+            const filterData = document.getElementById('filter-original-data').value.toLowerCase();
+
+            const table = document.getElementById('resultsTableBody');
+            const rows = table.getElementsByTagName('tr');
+
+            for (let i = 0; i < rows.length; i++) {
+                const row = rows[i];
+                
+                // Ensure this row is a data row and not a placeholder/header
+                if (!row.dataset.msg) continue;
+
+                const rowMsg = row.dataset.msg;
+                const rowCat = row.dataset.cat;
+                const rowData = row.dataset.data;
+
+                let show = true;
+
+                // Apply filters (must pass all non-empty filters)
+                if (filterMsg && !rowMsg.includes(filterMsg)) {
+                    show = false;
+                }
+                if (filterCat && !rowCat.includes(filterCat)) {
+                    show = false;
+                }
+                if (filterData && !rowData.includes(filterData)) {
+                    show = false;
+                }
+
+                row.style.display = show ? '' : 'none';
+            }
+        }
+        
+        /**
+         * Simple CSV line parser that respects quoted fields for fields like "Contains ""Z.""".
+         * @param {string} line - The single line of CSV.
+         * @returns {string[]} An array of field values.
+         */
+        function parseCSVLine(line) {
+            const result = [];
+            let currentField = '';
+            let inQuotes = false;
+            
+            for (let i = 0; i < line.length; i++) {
+                const char = line[i];
+                
+                if (char === '"') {
+                    // Check for escaped double quote (a quote followed by another quote)
+                    if (inQuotes && line[i + 1] === '"') {
+                        currentField += '"';
+                        i++; // Skip the next quote
+                    } else {
+                        // Toggle quote state
+                        inQuotes = !inQuotes;
+                    }
+                } else if (char === ',' && !inQuotes) {
+                    // Separator outside quotes
+                    result.push(currentField.trim());
+                    currentField = '';
+                } else {
+                    currentField += char;
+                }
+            }
+            result.push(currentField.trim()); // Push the last field
+            return result;
+        }
+
+
+        /**
+         * Generates and downloads the categorized data as a new CSV file.
+         */
+        function exportCSV() {
+            if (categorizedData.length === 0) {
+                alertModal("No data to export. Please analyze CSV data first.");
+                return;
+            }
+
+            // We export the first 4 original columns (A, B, C, D) plus the new "Category" column.
+            const headersForExport = originalCSVHeaders.slice(0, 4);
+            const newHeader = [...headersForExport, "Category"];
+            
+            // Reconstruct the CSV body
+            let csvContent = newHeader.map(h => `"${h.replace(/"/g, '""')}"`).join(',') + '\n';
+
+            categorizedData.forEach(row => {
+                // Parse the original row back into an array to get the first 4 fields (A, B, C, D)
+                const originalFields = parseCSVLine(row.originalRow);
+                const exportFields = originalFields.slice(0, 4); 
+                
+                // Ensure all fields are properly quoted for CSV export
+                const quotedExportFields = exportFields.map(field => `"${field.replace(/"/g, '""')}"`);
+
+                // Ensure the category is included as the last column, quoted
+                const categoryQuoted = `"${row.category.replace(/"/g, '""')}"`;
+                
+                csvContent += quotedExportFields.join(',') + ',' + categoryQuoted + '\n';
+            });
+
+            // Create and download the blob
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.setAttribute('href', url);
+            link.setAttribute('download', 'categorized_error_log.csv');
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        // Custom Modal for alerts (since window.alert is disallowed)
+        function alertModal(message) {
+            let modal = document.getElementById('customAlertModal');
+            if (!modal) {
+                modal = document.createElement('div');
+                modal.id = 'customAlertModal';
+                modal.className = 'fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-50 transition-opacity duration-300 opacity-0 pointer-events-none';
+                modal.innerHTML = `
+                    <div class="bg-white p-6 rounded-xl shadow-2xl max-w-sm w-full transform scale-95 transition-transform duration-300">
+                        <h3 class="text-lg font-bold text-red-600 mb-4">Error / Information</h3>
+                        <p id="alertMessage" class="text-gray-700 mb-6"></p>
+                        <button onclick="closeAlertModal()" class="w-full px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition">
+                            Close
+                        </button>
+                    </div>
+                `;
+                document.body.appendChild(modal);
+            }
+            document.getElementById('alertMessage').innerText = message;
+            modal.classList.remove('opacity-0', 'pointer-events-none');
+            modal.querySelector('div').classList.remove('scale-95');
+        }
+
+        function closeAlertModal() {
+            const modal = document.getElementById('customAlertModal');
+            if (modal) {
+                modal.classList.add('opacity-0', 'pointer-events-none');
+                modal.querySelector('div').classList.add('scale-95');
+            }
+        }
+        
+        function openSlackModal() {
+            const modal = document.getElementById('slackMessageModal');
+            modal.classList.remove('opacity-0', 'pointer-events-none');
+            modal.querySelector('div').classList.remove('scale-95');
+        }
+
+        function closeSlackModal() {
+            const modal = document.getElementById('slackMessageModal');
+            if (modal) {
+                modal.classList.add('opacity-0', 'pointer-events-none');
+                modal.querySelector('div').classList.add('scale-95');
+            }
+        }
+    </script>
+</body>
+</html>
